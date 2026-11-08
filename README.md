@@ -1,237 +1,175 @@
-# Truma iNetX BLE Controller for Cerbo GX
+# Truma iNet X BLE → MQTT bridge (Docker, any Linux with BlueZ)
 
-Control a Truma Combi heater via Bluetooth Low Energy from a Victron Cerbo GX, with full Home Assistant integration.
+Control a Truma Combi heater through its **iNet X** panel over Bluetooth Low
+Energy, with Home Assistant auto-discovery over MQTT.
 
-Protocol documented through BLE traffic analysis and interoperability testing against a real Truma Combi D 4 E (GEN2) with iNetX panel.
+This is a fork of [daaaaan/truma-inetx-ble](https://github.com/daaaaan/truma-inetx-ble),
+which reverse-engineered the protocol and ran it on a Victron Cerbo GX. All
+the protocol work is upstream's. This fork:
 
-## What This Does
+- runs as a plain Docker container on any Linux box with BlueZ, instead of a
+  Venus OS service. The Cerbo `run` script and the Venus D-Bus export are
+  removed;
+- is configured through environment variables (or `config.json`), with no
+  hardcoded `hci1`, `/data/dbus-truma` or broker IP;
+- **fixes the thermostat**: Home Assistant's setpoint now goes to
+  `AirHeating.TgtTemp`, the value the panel shows and the heater regulates to.
+  Upstream sent `RoomClimate.TgtTemp`, which the panel accepts and echoes back
+  but does not pass on. The HA setpoint also no longer flaps between the two
+  values;
+- **pairs the way the panel actually does it**: the client starts the pairing,
+  and the passkey is optional (see [Pairing](#pairing));
+- never connects to an unpaired panel, because that only loops on errors while
+  holding the panel's link;
+- exposes the diesel switch only for diesel heaters and the electric element
+  only for E models;
+- binds the REST API to `127.0.0.1` by default. It can command a gas heater.
+
+Tested on a **Truma Combi 6 E (gas + electric)** with an iNet X panel,
+2026-11. Upstream tested a Combi D 4 E (diesel).
 
 ```
-Truma iNetX Panel  <--BLE-->  Cerbo GX  --MQTT-->  Home Assistant
-                                |
-                             REST API (:8090)
+Truma iNet X panel  <--BLE-->  Linux box (BlueZ)  --MQTT-->  Home Assistant
+                                     |
+                               REST API / setup UI (127.0.0.1:8090)
 ```
 
-- Connects to the Truma iNetX panel over BLE using the BlueZ D-Bus API (no bleak needed on the Cerbo)
-- Decodes the proprietary CBOR-over-BLE protocol (TruMessageV3)
-- Publishes heater state to MQTT with Home Assistant auto-discovery
-- Accepts commands from HA (temperature, heating mode, water heating, energy source)
-- Provides a local REST API on port 8090 for direct control
-- Auto-reconnects on BLE disconnection with exponential backoff
+## Running it
 
-## Home Assistant Entities
-
-Once running, these entities appear automatically in HA:
-
-| Entity | Type | Description |
-|--------|------|-------------|
-| Truma Room Heating | Climate | Mode (off/heat/fan), target temp, current temp |
-| Truma Water Heating Mode | Select | Off / 40C / 60C / 70C |
-| Truma Room Temperature | Sensor | Current room temp (C) |
-| Truma Water Temperature | Sensor | Current water temp (C) |
-| Truma Internal Temperature | Sensor | Heater internal temp (C) |
-| Truma Diesel Heating | Switch | Diesel burner on/off |
-| Truma Electric Heating | Select | Off / 900W / 1800W |
-| Truma Fan Level | Number | Fan speed 0-10 |
-| Truma Flame | Binary Sensor | Burner flame active |
-| Truma BLE Connected | Binary Sensor | BLE connection status |
-
-## Hardware Requirements
-
-- **Truma Combi heater** with iNetX BLE panel (tested with Combi D 4 E GEN2)
-- **Victron Cerbo GX** (or other Venus OS device)
-- **USB Bluetooth dongle** — the Cerbo's onboard BCM Bluetooth has issues with BLE GATT. A RTL8761BU-based dongle on `hci1` works reliably.
-- **MQTT broker** accessible from the Cerbo (e.g., Mosquitto on your network)
-
-## Installation on Cerbo GX
-
-### 1. Install dependencies
+Needs BlueZ on the host (`bluetoothd` running) and an MQTT broker. The
+container talks to the host's BlueZ through the system D-Bus socket, so it
+needs no privileges or device access, only `/run/dbus` mounted.
 
 ```bash
-opkg update
-opkg install python3-pip
-pip3 install dbus-fast cbor2 paho-mqtt
+cp docker-compose.example.yml docker-compose.yml   # adjust the environment
+docker compose up -d
+docker logs -f truma-inetx
 ```
 
-### 2. Deploy the service
+On SELinux hosts (Fedora, openSUSE MicroOS…), uncomment
+`security_opt: [label:disable]`, or the container cannot reach the D-Bus
+socket.
 
-```bash
-# Copy to Cerbo
-scp -r data/dbus-truma root@cerbo:/data/dbus-truma
+### Configuration
 
-# Create daemontools service link
-ln -s /data/dbus-truma /service/dbus-truma
-```
+Environment variables take precedence over `$TRUMA_DATA_DIR/config.json`,
+which the setup UI writes.
 
-### 3. Pair the Truma
+| Variable | Default | Notes |
+|---|---|---|
+| `TRUMA_DATA_DIR` | `/data` | `config.json` and `.truma_identity.json`. Mount it as a volume |
+| `TRUMA_BLE_ADAPTER` | `hci0` | or a full path like `/org/bluez/hci1` |
+| `TRUMA_MQTT_HOST` | (empty: MQTT off) | setting it enables MQTT |
+| `TRUMA_MQTT_PORT` | `1883` | |
+| `TRUMA_REST_BIND` | `127.0.0.1` | `0.0.0.0` exposes heater control to the network |
+| `TRUMA_REST_PORT` | `8090` | |
+| `TRUMA_FUEL` | `gas` | `diesel` adds the DieselLevel switch |
+| `TRUMA_ELECTRIC` | `false` | `true` on Combi **E** models: 900/1800 W element |
+| `TRUMA_DEVICE_NAME` | `Truma Combi` | HA device name. Entity ids derive from it the first time they appear |
+| `TRUMA_DEVICE_MODEL` | `Combi (iNet X)` | |
 
-Before the service can connect, you need to pair with the iNetX panel once:
+The pairing identity (`.truma_identity.json`) is what the panel remembers,
+together with the BlueZ bond on the host (`/var/lib/bluetooth`). **Losing
+either one means pairing again at the panel.**
 
-```bash
-# On the Cerbo, run the pairing script with the 6-digit passkey
-# shown on the Truma panel (Menu > Settings > Bluetooth > Pair)
-python3 scripts/ble_pair.py 123456
-```
+## Pairing
 
-The pairing is persisted by BlueZ — subsequent connections happen automatically.
+Once, at the panel:
 
-### 4. Configure MQTT
+1. On the panel: **Settings → Bluetooth → "Connect a new device"**. It shows
+   its name (`Truma iNetX-XXXXXX`) and waits. It shows no code yet.
+2. Scan, and take the address from this scan, because the panel advertises
+   with **rotating private addresses**:
+   `curl -s -XPOST 127.0.0.1:8090/api/setup/scan`
+3. Pair: `curl -s -XPOST 127.0.0.1:8090/api/setup/pair -d '{"address":"XX:XX:XX:XX:XX:XX"}'`.
+   Alternatively, use `ssh -L 8090:127.0.0.1:8090 <box>` and open
+   `http://localhost:8090/setup`.
+4. Restart the container: `docker restart truma-inetx`.
 
-Edit `data/dbus-truma/service/mqtt_ha.py` and set your MQTT broker address:
+On the Combi 6 E panel, the bond completed right after the client started it,
+**with no passkey at all**. The panel then said it had connected a new device,
+giving the host adapter's address. If your panel does show a 6-digit code,
+send it while the pair request is still running (BLE gives ~30 s):
+`curl -s -XPOST 127.0.0.1:8090/api/setup/passkey -d '{"passkey":123456}'`.
+You can also pass `"passkey"` in the pair request if you already know it.
 
-```python
-MQTT_HOST = "192.168.1.55"  # Your MQTT broker IP
-MQTT_PORT = 1883
-```
+After bonding, BlueZ knows the panel by its **identity address** (public and
+stable). `bluetoothctl devices` then lists it as `Truma iNetX-…` with
+`Bonded: yes`. The rotating addresses seen before pairing no longer matter.
+The panel keeps several clients: the phones with the Truma app keep working.
 
-### 5. Start the service
+## Home Assistant entities
 
-```bash
-svc -u /service/dbus-truma
-```
+| Entity | Type | Notes |
+|--------|------|-------|
+| Room Heating | climate | mode off/heat/fan, **setpoint = AirHeating.TgtTemp**, current temp |
+| Water Heating Mode | select | off / 40 / 60 / 70 |
+| Room / Water / Internal Temperature | sensor | °C |
+| Fan Level | number | 0–10 |
+| Flame | binary_sensor | burner on |
+| BLE Connected | binary_sensor | |
+| Electric Heating | select | Off / 900W / 1800W, only with `TRUMA_ELECTRIC=true` |
+| Diesel Heating | switch | only with `TRUMA_FUEL=diesel` |
 
-Check logs:
-```bash
-svlogd -tt /service/dbus-truma/log/main/current
-# or
-tail -f /var/log/dbus-truma/current
-```
+Entities that the configuration disables are removed from HA: an empty
+retained discovery config is published for them.
 
 ## REST API
 
-The service exposes a REST API on port 8090:
+On `127.0.0.1:8090`:
 
 ```bash
-# Get current status
-curl http://cerbo:8090/status
-
-# Set room heating to 22C
-curl -X POST http://cerbo:8090/command \
-  -H 'Content-Type: application/json' \
-  -d '{"topic": "RoomClimate", "param": "TgtTemp", "value": 220}'
-
-# Turn on heating mode
-curl -X POST http://cerbo:8090/command \
-  -H 'Content-Type: application/json' \
-  -d '{"topic": "RoomClimate", "param": "Mode", "value": 3}'
-
-# Set water heating to 60C
-curl -X POST http://cerbo:8090/command \
-  -H 'Content-Type: application/json' \
-  -d '{"topic": "WaterHeating", "param": "Mode", "value": 1}'
+curl -s 127.0.0.1:8090/api/status
+# setpoint 19.0 °C (values in tenths of °C)
+curl -s -XPOST 127.0.0.1:8090/api/command -H 'Content-Type: application/json' \
+  -d '{"topic":"AirHeating","param":"TgtTemp","value":190}'
 ```
 
-### Command Reference
+| Topic | Parameter | Values | Notes |
+|-------|-----------|--------|-------|
+| AirHeating | TgtTemp | 50–300 | **the thermostat setpoint** (tenths of °C) |
+| AirHeating | Mode | 0=fast, 1=comfort | "Rápido"/"Confort" on the panel |
+| RoomClimate | Mode | 0=off, 3=heating, 5=venting | sent to the panel |
+| RoomClimate | TgtTemp | 160–300 | panel-side copy, **not** passed to the heater |
+| WaterHeating | Mode | 0=40, 1=60, 2=70 °C | |
+| WaterHeating | Active | 0/1 | |
+| EnergySrc | ElectricLevel | 0=off, 1=900 W, 2=1800 W | E models |
+| EnergySrc | DieselLevel | 0/1 | diesel models |
+| AirCirculation | FanLevel | 0–10 | |
 
-| Topic | Parameter | Values | Description |
-|-------|-----------|--------|-------------|
-| RoomClimate | Mode | 0=off, 3=heating, 5=fan | Room climate mode |
-| RoomClimate | TgtTemp | 160-300 | Target temp (tenths of C, e.g. 220 = 22.0C) |
-| AirHeating | TgtTemp | 50-300 | Air heating target (tenths of C) |
-| WaterHeating | Mode | 0=40C, 1=60C, 2=70C | Water temperature preset |
-| WaterHeating | Active | 0/1 | Water heater on/off |
-| EnergySrc | DieselLevel | 0/1 | Diesel burner on/off |
-| EnergySrc | ElectricLevel | 0=off, 1=900W, 2=1800W | Electric heating level |
-| AirCirculation | FanLevel | 0-10 | Fan speed |
+The built-in dashboard page at `/` is upstream's and has not been checked
+against a gas model. Its mode buttons do not match the enum above. Prefer HA
+or the API.
 
-## BLE Protocol Overview
+## Protocol
 
-The Truma iNetX uses a layered protocol over BLE GATT:
+The protocol notes are upstream's, from BLE traffic analysis:
+[`docs/truma-inetx-protocol-reference.md`](docs/truma-inetx-protocol-reference.md).
+In short, the stack is GATT → transport handshake → TruMessageV3 (16-byte
+header: dest, src, control) → MBP (subscribe / write / info / parameter
+discovery) → CBOR `{tn, pn, v}`. Commands for `RoomClimate` go to the panel
+(`0x0101`). `AirHeating`, `WaterHeating` and `EnergySrc` go to the heater
+(`0x0201`).
 
-```
-BLE GATT Characteristic
-  -> Transport Layer (InitDataTransfer handshake)
-    -> TruMessageV3 (16-byte header: dest, src, control type)
-      -> Sub-protocol (MBP: subscribe, write, info, param discovery)
-        -> CBOR payload (topic/parameter/value)
-```
-
-### GATT Characteristics
-
-| UUID suffix | Name | Direction |
-|-------------|------|-----------|
-| `fc314001` | CMD | Read/Write — transport control |
-| `fc314002` | DATA_WRITE | Write — message payload |
-| `fc314003` | DATA_READ | Notify — incoming messages |
-| `fc314004` | CMD_ALT | Notify — do NOT subscribe (causes issues) |
-
-### Connection Sequence
-
-1. **BLE Connect** + service discovery
-2. **Subscribe** to notifications on CMD (`4001`) and DATA_READ (`4003`)
-3. **Register** — send `{pv: [5,1]}` to broadcast, receive assigned device address
-4. **Subscribe topics** — 33 topics in 4 batches of 10
-5. **Send identity** — SystemTime, MobileIdentity (Muid/Uuid persisted for reconnection)
-6. **Parameter discovery** — request current values from heater (`0x0201`) and panel (`0x0101`)
-7. **Listen** — receive INFO_MESSAGE updates with current state
-
-### Transport Handshake
-
-Every message uses a 5-step transport handshake:
+## Layout
 
 ```
-App  -> CMD:  01 <len_lo> <len_hi>   (InitDataTransfer)
-App  <- CMD:  81 00                   (ReadyStatus)
-App  -> DATA: <full message>          (send payload)
-App  <- CMD:  f0 01                   (AckDataTransfer)
-App  <- CMD:  83 xx 00                (MsgAck with ID)
-App  -> CMD:  03 00                   (confirm receipt)
+truma_inetx/          the service (python -m truma_inetx.main)
+  main.py             orchestrator: BLE loop, MQTT, REST, setup actions
+  ble_transport.py    BlueZ D-Bus connection + transport FSM
+  protocol.py         V3 frame builder/parser
+  truma_state.py      state model + command validation
+  mqtt_ha.py          MQTT + HA discovery
+  pairing.py          scan / pair agent / unpair
+  rest_api.py         REST API and setup UI
+  config.py           defaults < config.json < environment
+docs/                 protocol reference (upstream)
+scripts/              upstream's reverse-engineering tools, unchanged
+                      (they still assume hci1 and a Cerbo)
 ```
-
-### Identity Persistence
-
-The iNetX panel remembers paired clients by their Muid/Uuid. After initial pairing, you must reuse the same identity — stored in `.truma_identity.json`. Connecting with a new identity after pairing will be rejected.
-
-## Project Structure
-
-```
-data/dbus-truma/           # Cerbo GX service (deploy this)
-  run                      # daemontools run script
-  service/
-    main.py                # Service orchestrator
-    ble_transport.py       # BLE connection via BlueZ D-Bus
-    protocol.py            # V3 frame builder/parser
-    truma_state.py         # State model + command validation
-    mqtt_ha.py             # MQTT + HA auto-discovery
-    dbus_service.py        # Venus OS D-Bus integration
-    rest_api.py            # HTTP API on port 8090
-    const.py               # UUIDs, device addresses, topic lists
-
-scripts/                   # Development & testing tools
-  ble_pair.py              # BLE pairing via BlueZ agent (run on Cerbo)
-  truma_control.py         # CLI controller using bleak (dev machine)
-  truma_dbus.py            # dbus-fast controller (Cerbo, standalone)
-  test_protocol.py         # Protocol validation against real device
-  ble_bridge.py            # BLE MITM proxy for traffic capture
-
-docs/
-  truma-inetx-protocol-reference.md   # Full protocol spec from traffic analysis
-```
-
-## Development
-
-The `scripts/` directory contains standalone tools used during development:
-
-- **`truma_control.py`** — Full CLI controller using bleak (macOS/Linux desktop). Connect, monitor, send commands.
-  ```bash
-  python3 scripts/truma_control.py --monitor          # live status
-  python3 scripts/truma_control.py --heat on --temp 20  # set heating
-  ```
-
-- **`test_protocol.py`** — Protocol verification tool. Runs registration, subscription, identity, and listening tests against a real device using dbus-fast.
-
-- **`ble_bridge.py`** — BLE MITM proxy. Sits between the Truma app and the real iNetX to capture and log all traffic.
-
-## Protocol Documentation
-
-See [`docs/truma-inetx-protocol-reference.md`](docs/truma-inetx-protocol-reference.md) for the complete protocol specification documented through BLE traffic analysis, including:
-
-- Full GATT UUID mapping
-- Protocol stack layers (UartPackage, MuldexPackage, TruMessageV3)
-- All control types and MBP sub-protocols
-- Device address assignments
-- CBOR payload formats
 
 ## License
 
-This project is not affiliated with Truma or Victron. Use at your own risk.
+Upstream publishes no licence. This fork exists under GitHub's fork terms, and
+any code here remains its authors'. Not affiliated with Truma or Victron. Use
+at your own risk: it controls a gas appliance.

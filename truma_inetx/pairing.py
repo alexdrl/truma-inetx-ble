@@ -8,7 +8,8 @@ from dbus_fast.aio import MessageBus
 from dbus_fast import BusType, Variant
 from dbus_fast.service import ServiceInterface, method
 
-from .const import BLUEZ, IDENTITY_FILE
+from .const import BLUEZ
+from .config import IDENTITY_FILE
 
 log = logging.getLogger("truma.pairing")
 
@@ -16,37 +17,61 @@ AGENT_PATH = "/truma/agent"
 
 
 class PairingAgent(ServiceInterface):
-    """BlueZ pairing agent that auto-responds with a passkey."""
+    """BlueZ agent for pairing with the iNet X panel.
 
-    def __init__(self, passkey):
+    Observed on a Combi 6 E panel (2026-11): the panel sits in "Connect a new
+    device" until the *client* calls Device1.Pair(), and then bonds without
+    asking for any code ("just works"). In case a panel or firmware does ask,
+    RequestPasskey waits for the code shown on the panel, given either up
+    front or afterwards through POST /api/setup/passkey (BLE pairing times
+    out after ~30 s, so be quick).
+    """
+
+    def __init__(self, passkey=None, loop=None):
         super().__init__("org.bluez.Agent1")
-        self._passkey = passkey
+        self._loop = loop or asyncio.get_event_loop()
+        self._passkey = self._loop.create_future()
+        if passkey is not None:
+            self._passkey.set_result(int(passkey))
+        self.passkey_requested = False
+
+    def supply(self, passkey: int):
+        """Thread-safe: hand over the passkey read on the panel."""
+        def _set():
+            if not self._passkey.done():
+                self._passkey.set_result(int(passkey))
+        self._loop.call_soon_threadsafe(_set)
+
+    async def _wait_passkey(self) -> int:
+        self.passkey_requested = True
+        log.info("Panel asked for a passkey: POST /api/setup/passkey with the 6-digit code")
+        return await asyncio.wait_for(asyncio.shield(self._passkey), timeout=60)
 
     @method()
     def Release(self):
         log.info("Agent released")
 
     @method()
-    def RequestPinCode(self, device: "o") -> "s":
+    async def RequestPinCode(self, device: "o") -> "s":
         log.info("RequestPinCode for %s", device)
-        return str(self._passkey)
+        return str(await self._wait_passkey())
 
     @method()
     def DisplayPinCode(self, device: "o", pincode: "s"):
         log.info("DisplayPinCode: %s -> %s", device, pincode)
 
     @method()
-    def RequestPasskey(self, device: "o") -> "u":
-        log.info("RequestPasskey for %s -> %d", device, self._passkey)
-        return self._passkey
+    async def RequestPasskey(self, device: "o") -> "u":
+        log.info("RequestPasskey for %s", device)
+        return await self._wait_passkey()
 
     @method()
     def DisplayPasskey(self, device: "o", passkey: "u", entered: "q"):
-        log.info("DisplayPasskey: %s -> %d", device, passkey)
+        log.info("DisplayPasskey: %s -> %06d", device, passkey)
 
     @method()
     def RequestConfirmation(self, device: "o", passkey: "u"):
-        log.info("RequestConfirmation: %s passkey=%d", device, passkey)
+        log.info("RequestConfirmation: %s passkey=%06d (accepted)", device, passkey)
 
     @method()
     def RequestAuthorization(self, device: "o"):
@@ -64,10 +89,20 @@ class PairingAgent(ServiceInterface):
 class BlePairing:
     """BLE scanning and pairing operations."""
 
-    def __init__(self, adapter_path="/org/bluez/hci1"):
+    def __init__(self, adapter_path="/org/bluez/hci0"):
         self.adapter_path = adapter_path
         self._bus = None
         self._om = None
+        self._agent = None
+
+    def supply_passkey(self, passkey: int) -> dict:
+        """Pass the code shown on the panel to a pairing in progress."""
+        if not 0 <= passkey <= 999999:
+            return {"ok": False, "message": "passkey must be 6 digits"}
+        if not self._agent:
+            return {"ok": False, "message": "no pairing in progress"}
+        self._agent.supply(passkey)
+        return {"ok": True, "message": "passkey handed to the pairing agent"}
 
     async def _get_bus(self):
         if self._bus is None or not self._bus.connected:
@@ -145,66 +180,86 @@ class BlePairing:
                 })
         return devices
 
-    async def pair(self, address: str, passkey: int) -> dict:
-        """Pair with a Truma device using the given passkey.
+    async def _bonded_truma(self):
+        """Address of a bonded Truma on our adapter, or None."""
+        for path, ifaces in (await self._om.call_get_managed_objects()).items():
+            dev = ifaces.get("org.bluez.Device1")
+            if not dev or not path.startswith(self.adapter_path + "/"):
+                continue
+            name = dev.get("Name", Variant("s", "")).value
+            bonded = dev.get("Bonded", dev.get("Paired", Variant("b", False))).value
+            if bonded and ("iNet" in name or "ruma" in name):
+                return dev.get("Address", Variant("s", "?")).value
+        return None
+
+    async def pair(self, address: str, passkey=None) -> dict:
+        """Pair with the panel at `address` (take it from a fresh scan).
+
+        Put the panel in Settings > Bluetooth > "Connect a new device" first.
+        The panel advertises with rotating private addresses; once bonded,
+        BlueZ resolves them to the panel's identity address, so the device
+        object Pair() was called on can vanish and the call never returns.
+        Success is therefore judged by "a bonded Truma exists", not by Pair().
 
         Returns {"ok": bool, "message": str}
         """
         bus = await self._get_bus()
 
-        # Find device path
-        objects = await self._om.call_get_managed_objects()
         dev_path = None
-        for path, ifaces in objects.items():
-            if "org.bluez.Device1" not in ifaces:
-                continue
-            dev = ifaces["org.bluez.Device1"]
-            addr = dev.get("Address")
-            addr = addr.value if addr else ""
-            if addr.upper() == address.upper():
+        for path, ifaces in (await self._om.call_get_managed_objects()).items():
+            dev = ifaces.get("org.bluez.Device1")
+            if dev and dev.get("Address", Variant("s", "")).value.upper() == address.upper():
                 dev_path = path
                 break
-
         if not dev_path:
-            return {"ok": False, "message": f"Device {address} not found. Run a scan first."}
+            return {"ok": False, "message": f"Device {address} not found. Run a scan first (the address rotates)."}
 
-        # Register pairing agent
-        agent = PairingAgent(passkey)
+        agent = PairingAgent(passkey, asyncio.get_running_loop())
+        self._agent = agent
         bus.export(AGENT_PATH, agent)
-
+        am_intr = await bus.introspect(BLUEZ, "/org/bluez")
+        agent_mgr = bus.get_proxy_object(BLUEZ, "/org/bluez", am_intr).get_interface("org.bluez.AgentManager1")
         try:
-            am_intr = await bus.introspect(BLUEZ, "/org/bluez")
-            am_obj = bus.get_proxy_object(BLUEZ, "/org/bluez", am_intr)
-            agent_mgr = am_obj.get_interface("org.bluez.AgentManager1")
             await agent_mgr.call_register_agent(AGENT_PATH, "KeyboardDisplay")
             await agent_mgr.call_request_default_agent(AGENT_PATH)
         except Exception as e:
             if "Already Exists" not in str(e):
+                self._agent = None
+                bus.unexport(AGENT_PATH)
                 return {"ok": False, "message": f"Agent registration failed: {e}"}
 
-        # Get device and check if already paired
-        intr = await bus.introspect(BLUEZ, dev_path)
-        dev_obj = bus.get_proxy_object(BLUEZ, dev_path, intr)
-        device = dev_obj.get_interface("org.bluez.Device1")
-        props = dev_obj.get_interface("org.freedesktop.DBus.Properties")
-
-        # Set trusted
         try:
-            await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
-        except Exception:
-            pass
+            intr = await bus.introspect(BLUEZ, dev_path)
+            dev_obj = bus.get_proxy_object(BLUEZ, dev_path, intr)
+            device = dev_obj.get_interface("org.bluez.Device1")
+            props = dev_obj.get_interface("org.freedesktop.DBus.Properties")
+            try:
+                await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
+            except Exception:
+                pass
 
-        paired = await props.call_get("org.bluez.Device1", "Paired")
-        if paired.value:
-            return {"ok": True, "message": "Already paired"}
+            log.info("Calling Pair() on %s", address)
+            pair_task = asyncio.ensure_future(device.call_pair())
+            error = None
+            for _ in range(90):
+                await asyncio.sleep(1)
+                if await self._bonded_truma():
+                    break
+                if pair_task.done():
+                    error = pair_task.exception()
+                    if error is not None:
+                        break
+            if not pair_task.done():
+                pair_task.cancel()
 
-        # Pair
-        try:
-            await device.call_pair()
-            return {"ok": True, "message": "Paired successfully"}
-        except Exception as e:
-            return {"ok": False, "message": f"Pairing failed: {e}"}
+            bonded = await self._bonded_truma()
+            if bonded:
+                await self._trust(bus, bonded)
+                how = "with passkey" if agent.passkey_requested else "no passkey asked"
+                return {"ok": True, "message": f"Paired ({how}); identity address {bonded}. Restart the service."}
+            return {"ok": False, "message": f"Pairing failed: {error or 'timed out'}"}
         finally:
+            self._agent = None
             try:
                 await agent_mgr.call_unregister_agent(AGENT_PATH)
             except Exception:
@@ -213,6 +268,15 @@ class BlePairing:
                 bus.unexport(AGENT_PATH)
             except Exception:
                 pass
+
+    async def _trust(self, bus, address: str):
+        path = f"{self.adapter_path}/dev_{address.replace(':', '_').upper()}"
+        try:
+            intr = await bus.introspect(BLUEZ, path)
+            props = bus.get_proxy_object(BLUEZ, path, intr).get_interface("org.freedesktop.DBus.Properties")
+            await props.call_set("org.bluez.Device1", "Trusted", Variant("b", True))
+        except Exception as e:
+            log.warning("Could not mark %s trusted: %s", address, e)
 
     async def unpair(self, address: str) -> dict:
         """Remove pairing for a device."""

@@ -2,7 +2,7 @@ import asyncio
 import json
 import time
 import threading
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from typing import Any, Callable, Optional
 
 
@@ -780,8 +780,9 @@ SETUP_PAGE = """<!DOCTYPE html>
   <ul class="device-list" id="device-list"></ul>
   <div class="row" id="pair-row" style="display:none">
     <label>Passkey</label>
-    <input type="number" id="passkey" placeholder="6-digit code from panel" maxlength="6">
+    <input type="number" id="passkey" placeholder="only if the panel shows one" maxlength="6">
     <button class="btn primary" onclick="blePair()">Pair</button>
+    <button class="btn" onclick="blePasskey()">Send passkey</button>
   </div>
   <div class="status" id="pair-status"></div>
 </div>
@@ -945,17 +946,17 @@ function selectDevice(addr, name) {
 // -- Pair --
 function blePair() {
   if (!_selectedAddr) return;
-  var passkey = parseInt(document.getElementById('passkey').value);
-  if (!passkey || passkey < 0 || passkey > 999999) {
-    document.getElementById('pair-status').textContent = 'Enter a valid 6-digit passkey';
-    document.getElementById('pair-status').className = 'status err';
-    return;
-  }
-  document.getElementById('pair-status').textContent = 'Pairing...';
+  // The panel must be on Settings > Bluetooth > "Connect a new device".
+  // Usually no code is asked; if the panel then shows one, type it and press
+  // "Send passkey" while this request is still running.
+  var raw = document.getElementById('passkey').value;
+  var body = { address: _selectedAddr };
+  if (raw !== '') body.passkey = parseInt(raw);
+  document.getElementById('pair-status').textContent = 'Pairing... (if the panel shows a code, enter it and press Send passkey)';
   document.getElementById('pair-status').className = 'status info';
-  logMsg('Pairing with ' + _selectedAddr + ' using passkey ' + passkey);
+  logMsg('Pairing with ' + _selectedAddr);
 
-  api('POST', '/api/setup/pair', { address: _selectedAddr, passkey: passkey }).then(function(d) {
+  api('POST', '/api/setup/pair', body).then(function(d) {
     if (d.ok) {
       document.getElementById('pair-status').textContent = d.message;
       document.getElementById('pair-status').className = 'status ok';
@@ -969,6 +970,13 @@ function blePair() {
   }).catch(function(e) {
     document.getElementById('pair-status').textContent = 'Error: ' + e.message;
     document.getElementById('pair-status').className = 'status err';
+  });
+}
+
+function blePasskey() {
+  var passkey = parseInt(document.getElementById('passkey').value);
+  api('POST', '/api/setup/passkey', { passkey: passkey }).then(function(d) {
+    logMsg('Passkey: ' + d.message);
   });
 }
 
@@ -989,7 +997,7 @@ function saveMqtt() {
 
 // -- Unpair --
 function unpairDevice() {
-  if (!confirm('Unpair from Truma? You will need to re-pair with the passkey from the panel.')) return;
+  if (!confirm('Unpair from Truma? You will need to pair again from the panel.')) return;
   api('POST', '/api/setup/reset-identity').then(function(d) {
     document.getElementById('identity-reset-status').textContent = d.message;
     document.getElementById('identity-reset-status').className = d.ok ? 'status ok' : 'status err';
@@ -1127,8 +1135,10 @@ class TrumaRequestHandler(BaseHTTPRequestHandler):
 class TrumaRestApi:
     """REST API server running in a background thread."""
 
-    def __init__(self, state_getter, command_sender, health_getter, port=8090, setup_handler=None):
+    def __init__(self, state_getter, command_sender, health_getter, port=8090, setup_handler=None,
+                 bind="127.0.0.1"):
         self.port = port
+        self.bind = bind
         self._server = None
         self._thread = None
         self._start_time = time.time()
@@ -1141,11 +1151,11 @@ class TrumaRestApi:
 
     def start(self):
         """Start the REST API server in a background thread."""
-        HTTPServer.allow_reuse_address = True
-        self._server = HTTPServer(("0.0.0.0", self.port), TrumaRequestHandler)
+        ThreadingHTTPServer.allow_reuse_address = True
+        self._server = ThreadingHTTPServer((self.bind, self.port), TrumaRequestHandler)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
-        print(f"[REST] API listening on port {self.port}")
+        print(f"[REST] API listening on {self.bind}:{self.port}")
 
     def stop(self):
         """Stop the REST API server."""

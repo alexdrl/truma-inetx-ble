@@ -53,6 +53,4 @@ COMMAND_DEST = {
     # Default to panel for unknown topics
 }
 
-ADAPTER_PATH = "/org/bluez/hci1"
-IDENTITY_FILE = "/data/dbus-truma/.truma_identity.json"
 BLUEZ = "org.bluez"

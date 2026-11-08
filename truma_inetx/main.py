@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Truma BLE service for Cerbo GX / Venus OS.
+"""Truma iNet X BLE service for any Linux box with BlueZ.
 
-Connects to Truma iNetX heater via BLE, publishes state to D-Bus (auto-bridged
-to MQTT for Home Assistant), and provides a local REST API on port 8090.
+Connects to the Truma iNet X panel over BLE, publishes state to MQTT with
+Home Assistant discovery, and serves a local REST API / setup UI.
 """
 import asyncio
 import signal
@@ -20,13 +20,6 @@ from .rest_api import TrumaRestApi
 from .pairing import BlePairing
 from . import config
 
-# Try to import D-Bus service (only works on Venus OS)
-try:
-    from .dbus_service import TrumaDbusService
-    HAS_DBUS = True
-except Exception:
-    HAS_DBUS = False
-
 try:
     from .mqtt_ha import TrumaMqtt
     HAS_MQTT = True
@@ -37,18 +30,18 @@ logger = logging.getLogger("truma")
 
 
 class TrumaService:
-    """Main service orchestrating BLE, state, D-Bus, and REST API."""
+    """Main service orchestrating BLE, state, MQTT and the REST API."""
 
     def __init__(self):
-        self.transport = BleTransport()
+        self._config = config.load()
+        self.transport = BleTransport(self._config["ble_adapter"])
         self.state = TrumaState()
-        self.dbus_service = None
         self.rest_api = None
+        self.mqtt = None
         self._running = False
         self._reconnect_delay = 5  # seconds, increases on failure
         self._loop = None  # set in start()
-        self._config = config.load()
-        self._pairing = BlePairing(self._config.get("ble_adapter", "/org/bluez/hci1"))
+        self._pairing = BlePairing(self._config["ble_adapter"])
 
     async def start(self):
         """Start the service."""
@@ -72,7 +65,8 @@ class TrumaService:
             state_getter=self.state.get_status,
             command_sender=self._handle_command,
             health_getter=self._get_health,
-            port=8090,
+            port=self._config["rest_port"],
+            bind=self._config["rest_bind"],
             setup_handler=self._handle_setup,
         )
         self.rest_api.start()
@@ -85,20 +79,14 @@ class TrumaService:
                 host=self._config["mqtt_host"],
                 port=self._config.get("mqtt_port", 1883),
                 sequence_sender=self._send_command_sequence,
+                device_name=self._config["device_name"],
+                device_model=self._config["device_model"],
+                fuel=self._config["fuel"],
+                electric=self._config["electric"],
             )
             self.mqtt.start()
             logger.info("MQTT HA discovery started (%s:%d)",
                         self._config["mqtt_host"], self._config.get("mqtt_port", 1883))
-
-        # Start D-Bus service (if available)
-        if HAS_DBUS:
-            try:
-                self.dbus_service = TrumaDbusService(
-                    send_command_callback=self._handle_command_async
-                )
-                logger.info("D-Bus service started")
-            except Exception as e:
-                logger.warning("D-Bus service failed: %s", e)
 
         # Main loop: connect and maintain connection
         while self._running:
@@ -107,8 +95,6 @@ class TrumaService:
             except Exception as e:
                 logger.error("Connection error: %s", e)
                 self.state.connected = False
-                if self.dbus_service:
-                    self.dbus_service.update_from_state(self.state)
 
             if self._running:
                 logger.info("Reconnecting in %ds...", self._reconnect_delay)
@@ -166,11 +152,8 @@ class TrumaService:
         self.state.connected = True
         logger.info("Connected and subscribed! Listening for data...")
 
-        # 6. Main loop: keep alive, update D-Bus
+        # 6. Main loop: keep alive
         while self._running and self.transport._connected:
-            # Update D-Bus service with latest state
-            if self.dbus_service:
-                self.dbus_service.update_from_state(self.state)
             await asyncio.sleep(1)
 
         logger.warning("BLE connection lost")
@@ -270,12 +253,6 @@ class TrumaService:
                 lambda: self._loop.create_task(_sequence())
             )
 
-    def _handle_command_async(self, topic: str, param: str, value: int):
-        """Handle command from D-Bus (fire and forget)."""
-        ok, msg = self._handle_command(topic, param, value)
-        if not ok:
-            logger.warning("Command rejected: %s", msg)
-
     def _get_health(self) -> dict:
         """Get health status for REST API."""
         return {
@@ -306,8 +283,11 @@ class TrumaService:
                 return {"devices": devices}
             elif action == "pair":
                 address = data.get("address", "")
-                passkey = int(data.get("passkey", 0))
-                return self._run_async(self._pairing.pair(address, passkey))
+                passkey = data.get("passkey")
+                passkey = int(passkey) if passkey not in (None, "") else None
+                return self._run_async(self._pairing.pair(address, passkey), timeout=120)
+            elif action == "passkey":
+                return self._pairing.supply_passkey(int(data.get("passkey", -1)))
             elif action == "unpair":
                 address = data.get("address", "")
                 return self._run_async(self._pairing.unpair(address))
@@ -319,7 +299,8 @@ class TrumaService:
             elif action == "restart":
                 import os, signal as sig
                 logger.info("Restart requested via setup UI")
-                # Send SIGTERM to ourselves — daemontools will restart us
+                # SIGTERM ourselves; the supervisor (Docker restart policy,
+                # systemd Restart=) brings us back
                 os.kill(os.getpid(), sig.SIGTERM)
                 return {"ok": True, "message": "Service restarting..."}
             else:
@@ -327,11 +308,11 @@ class TrumaService:
 
         return {"error": "method not allowed"}
 
-    def _run_async(self, coro):
+    def _run_async(self, coro, timeout=30):
         """Run an async coroutine from a sync context (HTTP thread)."""
         if self._loop and self._loop.is_running():
             future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-            return future.result(timeout=30)
+            return future.result(timeout=timeout)
         return {"error": "event loop not running"}
 
     async def stop(self):
@@ -340,7 +321,7 @@ class TrumaService:
         self._running = False
         if self.rest_api:
             self.rest_api.stop()
-        if hasattr(self, 'mqtt') and self.mqtt:
+        if self.mqtt:
             self.mqtt.stop()
         await self.transport.disconnect()
         logger.info("Shutdown complete")

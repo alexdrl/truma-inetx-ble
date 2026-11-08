@@ -14,13 +14,14 @@ from dbus_fast.aio import MessageBus
 from dbus_fast import BusType, Variant
 
 from .const import (
-    ADAPTER_PATH, BLUEZ, IDENTITY_FILE,
+    BLUEZ,
     CHAR_CMD, CHAR_DATA_W, CHAR_DATA_R, CHAR_CMD_ALT,
     DEV_APP_DEFAULT,
     TRANSPORT_INIT, TRANSPORT_READY, TRANSPORT_ACK,
     TRANSPORT_MSG_ACK, TRANSPORT_CONFIRM,
 )
 from .protocol import parse_v3_frame
+from .config import IDENTITY_FILE
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +56,8 @@ def _load_or_create_identity(path_str):
 class BleTransport:
     """BLE connection and transport layer for Truma iNetX."""
 
-    def __init__(self):
+    def __init__(self, adapter_path="/org/bluez/hci0"):
+        self.adapter_path = adapter_path
         self.bus = None
         self.device = None
         self.chars = {}           # uuid -> dbus path
@@ -75,7 +77,7 @@ class BleTransport:
     # ------------------------------------------------------------------
 
     async def connect(self):
-        """Connect to Truma via BLE on hci1."""
+        """Connect to Truma via BLE on the configured adapter."""
         # 1. Connect to system D-Bus
         self.bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
 
@@ -84,15 +86,14 @@ class BleTransport:
         om_obj = self.bus.get_proxy_object(BLUEZ, "/", om_intr)
         self._om = om_obj.get_interface("org.freedesktop.DBus.ObjectManager")
 
-        # 3. Try to find already-paired device first; scan if not found
+        # 3. Only ever connect to a bonded panel. Unpaired, the panel hides
+        #    the Truma characteristics, and connecting anyway just loops on
+        #    "Characteristic 9fd1 not found" while holding the panel's link.
         dev_path = await self._find_truma(paired_only=True)
         if not dev_path:
-            log.info("No paired Truma found, scanning on %s...", ADAPTER_PATH)
-            await self._scan_for_truma()
-            dev_path = await self._find_truma(paired_only=False)
-
-        if not dev_path:
-            raise RuntimeError("Truma iNetX not found via BLE")
+            raise RuntimeError(
+                "No paired Truma iNet X on %s - pair it first "
+                "(setup UI /setup or POST /api/setup/pair, see README)" % self.adapter_path)
 
         self._dev_path = dev_path
 
@@ -235,9 +236,9 @@ class BleTransport:
     # ------------------------------------------------------------------
 
     async def _scan_for_truma(self):
-        """Run a BLE scan on ADAPTER_PATH for ~10 seconds."""
-        intr = await self.bus.introspect(BLUEZ, ADAPTER_PATH)
-        obj = self.bus.get_proxy_object(BLUEZ, ADAPTER_PATH, intr)
+        """Run a BLE scan on the configured adapter for ~10 seconds."""
+        intr = await self.bus.introspect(BLUEZ, self.adapter_path)
+        obj = self.bus.get_proxy_object(BLUEZ, self.adapter_path, intr)
         adapter = obj.get_interface("org.bluez.Adapter1")
         try:
             await adapter.call_stop_discovery()
@@ -256,6 +257,8 @@ class BleTransport:
         for path, ifaces in objects.items():
             if "org.bluez.Device1" not in ifaces:
                 continue
+            if not path.startswith(self.adapter_path + "/"):
+                continue  # device seen by another adapter
             dev = ifaces["org.bluez.Device1"]
             name = dev.get("Name")
             name = name.value if name else ""

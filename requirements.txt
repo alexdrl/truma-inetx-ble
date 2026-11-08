@@ -1,0 +1,3 @@
+dbus-fast>=2.0
+cbor2>=5.0
+paho-mqtt>=2.0

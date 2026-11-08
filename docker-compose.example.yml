@@ -1,0 +1,40 @@
+# Example: the bridge plus a localhost-only Mosquitto for Home Assistant.
+# Copy to docker-compose.yml and adjust. Host networking keeps MQTT and the
+# REST API on 127.0.0.1; BlueZ is reached through the host's system D-Bus.
+services:
+  mosquitto:
+    container_name: mosquitto
+    image: eclipse-mosquitto:2
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - ./mosquitto-data:/mosquitto/data
+    # mosquitto.conf:
+    #   listener 1883 127.0.0.1
+    #   allow_anonymous true
+    #   persistence true
+    #   persistence_location /mosquitto/data/
+
+  truma-inetx:
+    container_name: truma-inetx
+    build: https://github.com/alexdrl/truma-inetx-ble.git#master
+    network_mode: host
+    restart: unless-stopped
+    depends_on:
+      - mosquitto
+    # SELinux hosts (Fedora, openSUSE MicroOS...): needed to talk to the
+    # host's D-Bus socket from the container.
+    # security_opt:
+    #   - label:disable
+    environment:
+      - TZ=Europe/Madrid
+      - TRUMA_MQTT_HOST=127.0.0.1
+      - TRUMA_BLE_ADAPTER=hci0
+      - TRUMA_FUEL=gas              # or diesel
+      - TRUMA_ELECTRIC=true         # Combi E: 900/1800 W element
+      - TRUMA_DEVICE_NAME=Truma Combi 6 E
+      - TRUMA_DEVICE_MODEL=Combi 6 E (iNet X)
+    volumes:
+      - /run/dbus:/run/dbus:ro
+      - ./data:/data                # .truma_identity.json = the pairing

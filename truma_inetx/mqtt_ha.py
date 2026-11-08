@@ -13,19 +13,13 @@ except ImportError:
 
 log = logging.getLogger("truma.mqtt")
 
-DEFAULT_MQTT_HOST = "192.168.1.55"
 DEFAULT_MQTT_PORT = 1883
-DEVICE_INFO = {
-    "identifiers": ["truma_heater"],
-    "name": "Truma Combi D 4 E",
-    "manufacturer": "Truma",
-    "model": "Combi D 4 E GEN2",
-    "sw_version": "1.0"
-}
 
 
 class TrumaMqtt:
-    def __init__(self, state_getter, command_sender, host=None, port=None, sequence_sender=None):
+    def __init__(self, state_getter, command_sender, host, port=None, sequence_sender=None,
+                 device_name="Truma Combi", device_model="Combi (iNet X)",
+                 fuel="gas", electric=False):
         """
         Args:
             state_getter: callable() -> dict (from TrumaState.get_status)
@@ -33,11 +27,22 @@ class TrumaMqtt:
             host: MQTT broker hostname/IP
             port: MQTT broker port
             sequence_sender: callable([(topic, param, value), ...], delay) for multi-command
+            device_name/device_model: how the device shows up in Home Assistant
+            fuel: "gas" or "diesel"; only diesel gets the DieselLevel switch
+            electric: expose the 900/1800 W element (Combi E models)
         """
+        self._device = {
+            "identifiers": ["truma_heater"],
+            "name": device_name,
+            "manufacturer": "Truma",
+            "model": device_model,
+        }
+        self._diesel = fuel == "diesel"
+        self._electric = bool(electric)
         self._state_getter = state_getter
         self._command_sender = command_sender
         self._sequence_sender = sequence_sender
-        self._host = host or DEFAULT_MQTT_HOST
+        self._host = host
         self._port = port or DEFAULT_MQTT_PORT
         self._client = None
         self._thread = None
@@ -96,9 +101,13 @@ class TrumaMqtt:
                 value = mode_map.get(payload, 0)
                 self._command_sender("RoomClimate", "Mode", value)
             elif topic == "truma/room/temp/set":
-                # HA sends Celsius float, convert to wire (tenths)
-                wire = int(float(payload) * 10)
-                self._command_sender("RoomClimate", "TgtTemp", wire)
+                # HA sends Celsius float, convert to wire (tenths).
+                # The setpoint the panel shows and the heater regulates to is
+                # AirHeating.TgtTemp. RoomClimate.TgtTemp is accepted by the
+                # panel and echoed back, but it is not passed on to the heater
+                # (verified on a Combi 6 E, 2026-11).
+                wire = int(round(float(payload) * 10))
+                self._command_sender("AirHeating", "TgtTemp", wire)
             elif topic == "truma/water/mode/set":
                 mode_map = {"off": -1, "40": 0, "60": 1, "70": 2}
                 value = mode_map.get(payload, -1)
@@ -142,7 +151,7 @@ class TrumaMqtt:
             "temperature_unit": "C",
             "min_temp": 16, "max_temp": 30, "temp_step": 0.5,
             "availability_topic": "truma/status",
-            "device": DEVICE_INFO,
+            "device": self._device,
         })
 
         # Water heater — use select entity for mode since HA water_heater is limited
@@ -153,7 +162,7 @@ class TrumaMqtt:
             "state_topic": "truma/water/mode/state",
             "options": ["off", "40", "60", "70"],
             "availability_topic": "truma/status",
-            "device": DEVICE_INFO,
+            "device": self._device,
             "icon": "mdi:water-boiler",
         })
 
@@ -171,32 +180,39 @@ class TrumaMqtt:
                 "device_class": "temperature",
                 "state_class": "measurement",
                 "availability_topic": "truma/status",
-                "device": DEVICE_INFO,
+                "device": self._device,
                 "icon": icon,
             })
 
-        # Energy source controls
-        self._publish_config("switch", "diesel", {
-            "name": "Diesel Heating",
-            "unique_id": "truma_diesel",
-            "command_topic": "truma/energy/diesel/set",
-            "state_topic": "truma/energy/diesel/state",
-            "payload_on": "1", "payload_off": "0",
-            "state_on": "1", "state_off": "0",
-            "availability_topic": "truma/status",
-            "device": DEVICE_INFO,
-            "icon": "mdi:fuel",
-        })
-        self._publish_config("select", "electric_level", {
-            "name": "Electric Heating",
-            "unique_id": "truma_electric_level",
-            "command_topic": "truma/energy/electric/set",
-            "state_topic": "truma/energy/electric/state",
-            "options": ["Off", "900W", "1800W"],
-            "availability_topic": "truma/status",
-            "device": DEVICE_INFO,
-            "icon": "mdi:lightning-bolt",
-        })
+        # Energy source controls (an empty retained config removes an entity
+        # that an earlier run, or upstream's defaults, had announced)
+        if not self._diesel:
+            self._client.publish("homeassistant/switch/truma_heater/diesel/config", "", retain=True)
+        if not self._electric:
+            self._client.publish("homeassistant/select/truma_heater/electric_level/config", "", retain=True)
+        if self._diesel:
+            self._publish_config("switch", "diesel", {
+                "name": "Diesel Heating",
+                "unique_id": "truma_diesel",
+                "command_topic": "truma/energy/diesel/set",
+                "state_topic": "truma/energy/diesel/state",
+                "payload_on": "1", "payload_off": "0",
+                "state_on": "1", "state_off": "0",
+                "availability_topic": "truma/status",
+                "device": self._device,
+                "icon": "mdi:fuel",
+            })
+        if self._electric:
+            self._publish_config("select", "electric_level", {
+                "name": "Electric Heating",
+                "unique_id": "truma_electric_level",
+                "command_topic": "truma/energy/electric/set",
+                "state_topic": "truma/energy/electric/state",
+                "options": ["Off", "900W", "1800W"],
+                "availability_topic": "truma/status",
+                "device": self._device,
+                "icon": "mdi:lightning-bolt",
+            })
 
         # Fan level
         self._publish_config("number", "fan_level", {
@@ -206,7 +222,7 @@ class TrumaMqtt:
             "state_topic": "truma/fan/level/state",
             "min": 0, "max": 10, "step": 1,
             "availability_topic": "truma/status",
-            "device": DEVICE_INFO,
+            "device": self._device,
             "icon": "mdi:fan",
         })
 
@@ -218,7 +234,7 @@ class TrumaMqtt:
             "payload_on": "ON", "payload_off": "OFF",
             "device_class": "heat",
             "availability_topic": "truma/status",
-            "device": DEVICE_INFO,
+            "device": self._device,
             "icon": "mdi:fire",
         })
         self._publish_config("binary_sensor", "connected", {
@@ -228,7 +244,7 @@ class TrumaMqtt:
             "payload_on": "ON", "payload_off": "OFF",
             "device_class": "connectivity",
             "availability_topic": "truma/status",
-            "device": DEVICE_INFO,
+            "device": self._device,
         })
 
         log.info("Published HA discovery configs")
@@ -254,12 +270,13 @@ class TrumaMqtt:
             mode_map = {0: "off", 3: "heat", 5: "fan_only"}
             mode = mode_map.get(rc.get("mode"), "off")
             pub("truma/room/mode/state", mode, retain=True)
-            if rc.get("target_temp_c") is not None:
-                pub("truma/room/temp/state", str(rc["target_temp_c"]), retain=True)
+            # No target here: RoomClimate.TgtTemp is not what the heater
+            # uses (see the temp/set handler); publishing both made the
+            # setpoint in HA flap between the two values.
             if rc.get("current_temp_c") is not None:
                 pub("truma/room/current_temp", str(rc["current_temp_c"]), retain=True)
 
-        # Air heating (for current temp if room_climate doesn't have it)
+        # Air heating: the real setpoint, and current temp
         ah = status.get("air_heating")
         if ah:
             if ah.get("current_temp_c") is not None:
@@ -283,9 +300,11 @@ class TrumaMqtt:
         # Energy
         en = status.get("energy")
         if en:
-            pub("truma/energy/diesel/state", str(en.get("diesel", 0)), retain=True)
-            elec_map = {0: "Off", 1: "900W", 2: "1800W"}
-            pub("truma/energy/electric/state", elec_map.get(en.get("electric", 0), "Off"), retain=True)
+            if self._diesel:
+                pub("truma/energy/diesel/state", str(en.get("diesel") or 0), retain=True)
+            if self._electric:
+                elec_map = {0: "Off", 1: "900W", 2: "1800W"}
+                pub("truma/energy/electric/state", elec_map.get(en.get("electric", 0), "Off"), retain=True)
 
         # Fan level (from air_heating)
         if ah and ah.get("fan_level") is not None:
