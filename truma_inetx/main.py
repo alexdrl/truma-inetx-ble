@@ -103,6 +103,8 @@ class TrumaService:
 
     async def _connect_and_run(self):
         """Connect to Truma and run the main data loop."""
+        self.state.gas_level = None
+
         # 1. Connect BLE
         logger.info("Connecting to Truma...")
         await self.transport.connect()

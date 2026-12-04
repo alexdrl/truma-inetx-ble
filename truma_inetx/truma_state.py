@@ -75,6 +75,7 @@ _TOPIC_PARAM_MAP = {
     ("WaterHeating", "Mode"): "water_mode",
     ("WaterHeating", "Active"): "water_active",
     ("WaterHeating", "Temp"): "water_current_temp",
+    ("EnergySrc", "GasLevel"): "gas_level",
     ("EnergySrc", "DieselLevel"): "diesel_level",
     ("EnergySrc", "ElectricLevel"): "electric_level",
     ("System", "FlameStatus"): "flame_status",
@@ -110,6 +111,7 @@ class TrumaState:
     water_current_temp: Optional[int] = None
 
     # Energy
+    gas_level: Optional[int] = None
     diesel_level: Optional[int] = None
     electric_level: Optional[int] = None
 
@@ -217,7 +219,7 @@ class TrumaState:
             air_heating = None
 
         # Energy section
-        if self.diesel_level is not None or self.electric_level is not None:
+        if any(level is not None for level in (self.gas_level, self.diesel_level, self.electric_level)):
             diesel_name = (
                 DieselLevel(self.diesel_level).name
                 if self.diesel_level in (0, 1)
@@ -229,6 +231,7 @@ class TrumaState:
                 else str(self.electric_level)
             ) if self.electric_level is not None else None
             energy = {
+                "gas": self.gas_level,
                 "diesel": self.diesel_level,
                 "diesel_name": diesel_name,
                 "electric": self.electric_level,

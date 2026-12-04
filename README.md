@@ -109,6 +109,7 @@ The panel keeps several clients: the phones with the Truma app keep working.
 | Flame | binary_sensor | burner on |
 | BLE Connected | binary_sensor | |
 | Electric Heating | select | Off / 900W / 1800W, only with `TRUMA_ELECTRIC=true` |
+| Gas Enabled | binary sensor | Gas source setting from the panel. Read-only. |
 | Diesel Heating | switch | only with `TRUMA_FUEL=diesel` |
 
 Entities that the configuration disables are removed from HA: an empty
@@ -134,6 +135,7 @@ curl -s -XPOST 127.0.0.1:8090/api/command -H 'Content-Type: application/json' \
 | WaterHeating | Mode | 0=40, 1=60, 2=70 °C | |
 | WaterHeating | Active | 0/1 | |
 | EnergySrc | ElectricLevel | 0=off, 1=900 W, 2=1800 W | E models |
+| EnergySrc | GasLevel | 0 = off, 1 = on | Gas models. Read-only in Home Assistant. |
 | EnergySrc | DieselLevel | 0/1 | diesel models |
 | AirCirculation | FanLevel | 0–10 | |
 

@@ -202,6 +202,18 @@ class TrumaMqtt:
                 "device": self._device,
                 "icon": "mdi:fuel",
             })
+        if self._diesel:
+            self._client.publish("homeassistant/binary_sensor/truma_heater/gas_enabled/config", "", retain=True)
+        else:
+            self._publish_config("binary_sensor", "gas_enabled", {
+                "name": "Gas Enabled",
+                "unique_id": "truma_gas_enabled",
+                "state_topic": "truma/energy/gas/state",
+                "availability_topic": "truma/status",
+                "expire_after": 20,
+                "device": self._device,
+                "icon": "mdi:gas-cylinder",
+            })
         if self._electric:
             self._publish_config("select", "electric_level", {
                 "name": "Electric Heating",
@@ -300,6 +312,9 @@ class TrumaMqtt:
         # Energy
         en = status.get("energy")
         if en:
+            gas = en.get("gas")
+            if not self._diesel and status.get("connected") and gas in (0, 1):
+                pub("truma/energy/gas/state", "ON" if gas == 1 else "OFF")
             if self._diesel:
                 pub("truma/energy/diesel/state", str(en.get("diesel") or 0), retain=True)
             if self._electric:
