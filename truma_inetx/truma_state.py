@@ -58,6 +58,7 @@ PARAM_VALIDATION = {
     "AirCirculation.Active": [0, 1],
     "WaterHeating.Mode": [0, 1, 2],
     "WaterHeating.Active": [0, 1],
+    "EnergySrc.GasLevel": [0, 1],
     "EnergySrc.DieselLevel": [0, 1],
     "EnergySrc.ElectricLevel": [0, 1, 2],
 }

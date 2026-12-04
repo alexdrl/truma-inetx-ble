@@ -85,6 +85,7 @@ class TrumaMqtt:
         client.subscribe("truma/room/temp/set")
         client.subscribe("truma/water/mode/set")
         client.subscribe("truma/water/active/set")
+        client.subscribe("truma/energy/gas/set")
         client.subscribe("truma/energy/diesel/set")
         client.subscribe("truma/energy/electric/set")
         client.subscribe("truma/fan/level/set")
@@ -126,6 +127,8 @@ class TrumaMqtt:
                         self._command_sender("WaterHeating", "Mode", value)
             elif topic == "truma/water/active/set":
                 self._command_sender("WaterHeating", "Active", int(payload))
+            elif topic == "truma/energy/gas/set":
+                self._command_sender("EnergySrc", "GasLevel", 1 if payload.strip().upper() in ("ON", "1") else 0)
             elif topic == "truma/energy/diesel/set":
                 self._command_sender("EnergySrc", "DieselLevel", int(payload))
             elif topic == "truma/energy/electric/set":
@@ -202,15 +205,20 @@ class TrumaMqtt:
                 "device": self._device,
                 "icon": "mdi:fuel",
             })
+        # The gas source was first published as a read-only binary_sensor
+        # (gas_enabled); it is a switch now, so retire the old entity.
+        self._client.publish("homeassistant/binary_sensor/truma_heater/gas_enabled/config", "", retain=True)
         if self._diesel:
-            self._client.publish("homeassistant/binary_sensor/truma_heater/gas_enabled/config", "", retain=True)
+            self._client.publish("homeassistant/switch/truma_heater/gas/config", "", retain=True)
         else:
-            self._publish_config("binary_sensor", "gas_enabled", {
-                "name": "Gas Enabled",
-                "unique_id": "truma_gas_enabled",
+            self._publish_config("switch", "gas", {
+                "name": "Gas",
+                "unique_id": "truma_gas",
+                "command_topic": "truma/energy/gas/set",
                 "state_topic": "truma/energy/gas/state",
+                "payload_on": "ON", "payload_off": "OFF",
+                "state_on": "ON", "state_off": "OFF",
                 "availability_topic": "truma/status",
-                "expire_after": 20,
                 "device": self._device,
                 "icon": "mdi:gas-cylinder",
             })
