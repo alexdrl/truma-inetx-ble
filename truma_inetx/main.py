@@ -94,7 +94,10 @@ class TrumaService:
                 await self._connect_and_run()
             except Exception as e:
                 logger.error("Connection error: %s", e)
-                self.state.connected = False
+            self.state.connected = False
+            if self._running:
+                # Drop what is left of the link, so the next try starts clean
+                await self.transport.disconnect()
 
             if self._running:
                 logger.info("Reconnecting in %ds...", self._reconnect_delay)
@@ -108,7 +111,6 @@ class TrumaService:
         # 1. Connect BLE
         logger.info("Connecting to Truma...")
         await self.transport.connect()
-        self._reconnect_delay = 5  # reset on successful connect
 
         # 2. Register — wait for assigned addr before proceeding
         logger.info("Registering (pv=[5,1])...")
@@ -150,11 +152,16 @@ class TrumaService:
             await self.transport.send(pd_frame)
             await asyncio.sleep(3)  # wait for multi-response
 
-        # 5. Mark connected
+        # 6. Mark connected, if the link survived and the panel is talking
+        if not self.transport._connected:
+            raise ConnectionError("BLE link dropped during setup")
+        if not self.transport.last_frame:
+            raise ConnectionError("no data from the panel")
         self.state.connected = True
+        self._reconnect_delay = 5  # reset on successful connect
         logger.info("Connected and subscribed! Listening for data...")
 
-        # 6. Main loop: keep alive
+        # 7. Main loop: until the link drops
         while self._running and self.transport._connected:
             await asyncio.sleep(1)
 
