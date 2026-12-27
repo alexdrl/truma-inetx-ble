@@ -292,6 +292,25 @@ class TrumaMqtt:
             "device": self._device,
             "icon": "mdi:fire",
         })
+        # Faults raised by the heater or the panel (e.g. 517 = no gas)
+        self._publish_config("binary_sensor", "fault", {
+            "name": "Fault",
+            "unique_id": "truma_fault",
+            "state_topic": "truma/system/fault",
+            "payload_on": "ON", "payload_off": "OFF",
+            "device_class": "problem",
+            "availability_topic": "truma/status",
+            "device": self._device,
+        })
+        self._publish_config("sensor", "fault_code", {
+            "name": "Fault Code",
+            "unique_id": "truma_fault_code",
+            "state_topic": "truma/system/fault_code",
+            "json_attributes_topic": "truma/system/fault_attributes",
+            "availability_topic": "truma/status",
+            "device": self._device,
+            "icon": "mdi:alert-circle-outline",
+        })
         self._publish_config("binary_sensor", "connected", {
             "name": "BLE Connected",
             "unique_id": "truma_connected",
@@ -377,6 +396,14 @@ class TrumaMqtt:
         if sys_data:
             flame = sys_data.get("flame_status")
             pub("truma/system/flame", "ON" if flame is not None and flame > 0 else "OFF", retain=True)
+            # Only once connected: during the connection the panel's empty list
+            # can arrive before the heater's fault
+            errors = sys_data.get("errors")
+            if errors is not None and status.get("connected"):
+                codes = ",".join(str(e["code"]) for e in errors)
+                pub("truma/system/fault_attributes", json.dumps({"errors": errors}), retain=True)
+                pub("truma/system/fault_code", codes or "ok", retain=True)
+                pub("truma/system/fault", "ON" if errors else "OFF", retain=True)
             if sys_data.get("internal_temp_c") is not None:
                 pub("truma/system/internal_temp", str(sys_data["internal_temp_c"]), retain=True)
 

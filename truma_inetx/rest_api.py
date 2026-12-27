@@ -578,7 +578,7 @@ WEB_PAGE = """<!DOCTYPE html>
       fmt(sys.internal_temp_c) + ' °C';
 
     document.getElementById('sys-errors').textContent =
-      sys.error_codes ? String(sys.error_codes) : 'None';
+      (sys.errors || []).map(function(e) { return e.code; }).join(', ') || 'None';
   }
 
   // ── Connection ──

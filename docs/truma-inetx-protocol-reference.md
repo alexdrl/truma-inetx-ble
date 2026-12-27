@@ -333,9 +333,16 @@ Layout starting immediately after the TruMessageV3 header:
 | `"Active"` | Int | 0 = OFF, 1 = ON |
 | `"LightStep"` | Int | Brightness level |
 
+### ErrorReset (topic: `"ErrorReset"`)
+
+| Wire Key | Type | Description |
+|----------|------|-------------|
+| `"ErrCode"` | Array | Faults raised now by the sending device: `{"sev": Int, "code": Int, "resettable": 0/1}`. Empty = healthy |
+| `"Req"` | Int | 1 = reset. Read-only (`perm` 0) on a Combi 6 E |
+
 ### Other Topics (schema not fully decoded)
 
-`GasBtl`, `GasControl`, `PowerMgmt`, `PowerSupply`, `Temperature`, `VBat`, `L1Bat`, `L2Bat`, `LinePower`, `FreshWater`, `GreyWater`, `BatteryMngmt`, `Panel`, `System`, `Connect`, `BleDeviceManagement`, `MobileIdentity`, `BluetoothDevice`, `Resources`, `Identify`, `Transfer`, `Install`, `DeviceManagement`, `ErrorReset`
+`GasBtl`, `GasControl`, `PowerMgmt`, `PowerSupply`, `Temperature`, `VBat`, `L1Bat`, `L2Bat`, `LinePower`, `FreshWater`, `GreyWater`, `BatteryMngmt`, `Panel`, `System`, `Connect`, `BleDeviceManagement`, `MobileIdentity`, `BluetoothDevice`, `Resources`, `Identify`, `Transfer`, `Install`, `DeviceManagement`
 
 ---
 
