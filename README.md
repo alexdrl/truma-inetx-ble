@@ -108,7 +108,7 @@ The panel keeps several clients: the phones with the Truma app keep working.
 | Room / Water / Internal Temperature | sensor | °C |
 | Heating Fan | select | Fast / Comfort (`AirHeating.Mode`): the blower setting while heating, the same one as on the panel |
 | Fan Level | number | 0–10 (`AirCirculation.FanLevel`). **Ventilation only**: unavailable unless the climate is in `fan_only` |
-| Flame | binary_sensor | burner on |
+| Flame | binary_sensor | on while making heat (`System.FlameStatus` 1), also with the electric element. Off when idle (2) |
 | BLE Connected | binary_sensor | |
 | Fault | binary_sensor | on while any device raises a fault (`ErrorReset.ErrCode`) |
 | Fault Code | sensor | `ok`, or the number the panel shows without its letters (`517` = E517H, no gas). Several are joined with commas. The `errors` attribute has severity, resettable and the device that raised each one |

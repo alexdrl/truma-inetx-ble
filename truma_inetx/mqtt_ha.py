@@ -395,7 +395,8 @@ class TrumaMqtt:
         sys_data = status.get("system")
         if sys_data:
             flame = sys_data.get("flame_status")
-            pub("truma/system/flame", "ON" if flame is not None and flame > 0 else "OFF", retain=True)
+            # 0 = off, 1 = heating, 2 = idle (waiting for heat demand)
+            pub("truma/system/flame", "ON" if flame == 1 else "OFF", retain=True)
             # Only once connected: during the connection the panel's empty list
             # can arrive before the heater's fault
             errors = sys_data.get("errors")
