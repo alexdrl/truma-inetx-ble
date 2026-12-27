@@ -67,6 +67,7 @@ which the setup UI writes.
 | `TRUMA_ELECTRIC` | `false` | `true` on Combi **E** models: 900/1800 W element |
 | `TRUMA_DEVICE_NAME` | `Truma Combi` | HA device name. Entity ids derive from it the first time they appear |
 | `TRUMA_DEVICE_MODEL` | `Combi (iNet X)` | |
+| `TRUMA_FAN_MODE_LABELS` | `Fast,Comfort` | names of the two Heating Fan options, in that order, e.g. `Rápido,Confort` to match a Spanish panel |
 
 The pairing identity (`.truma_identity.json`) is what the panel remembers,
 together with the BlueZ bond on the host (`/var/lib/bluetooth`). **Losing
@@ -105,7 +106,8 @@ The panel keeps several clients: the phones with the Truma app keep working.
 | Room Heating | climate | mode off/heat/fan, **setpoint = AirHeating.TgtTemp**, current temp |
 | Water Heating Mode | select | off / 40 / 60 / 70 |
 | Room / Water / Internal Temperature | sensor | °C |
-| Fan Level | number | 0–10 |
+| Heating Fan | select | Fast / Comfort (`AirHeating.Mode`): the blower setting while heating, the same one as on the panel |
+| Fan Level | number | 0–10 (`AirCirculation.FanLevel`). **Ventilation only**: unavailable unless the climate is in `fan_only` |
 | Flame | binary_sensor | burner on |
 | BLE Connected | binary_sensor | |
 | Electric Heating | select | Off / 900W / 1800W, only with `TRUMA_ELECTRIC=true` |
@@ -137,7 +139,7 @@ curl -s -XPOST 127.0.0.1:8090/api/command -H 'Content-Type: application/json' \
 | EnergySrc | ElectricLevel | 0=off, 1=900 W, 2=1800 W | E models |
 | EnergySrc | GasLevel | 0 = off, 1 = on | Gas models |
 | EnergySrc | DieselLevel | 0/1 | diesel models |
-| AirCirculation | FanLevel | 0–10 | |
+| AirCirculation | FanLevel | 0–10 | only acts in venting mode (RoomClimate.Mode 5); while heating it reads 0 and writes do nothing |
 
 The built-in dashboard page at `/` is upstream's and has not been checked
 against a gas model. Its mode buttons do not match the enum above. Prefer HA

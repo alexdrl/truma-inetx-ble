@@ -19,7 +19,7 @@ DEFAULT_MQTT_PORT = 1883
 class TrumaMqtt:
     def __init__(self, state_getter, command_sender, host, port=None, sequence_sender=None,
                  device_name="Truma Combi", device_model="Combi (iNet X)",
-                 fuel="gas", electric=False):
+                 fuel="gas", electric=False, fan_mode_labels="Fast,Comfort"):
         """
         Args:
             state_getter: callable() -> dict (from TrumaState.get_status)
@@ -30,6 +30,7 @@ class TrumaMqtt:
             device_name/device_model: how the device shows up in Home Assistant
             fuel: "gas" or "diesel"; only diesel gets the DieselLevel switch
             electric: expose the 900/1800 W element (Combi E models)
+            fan_mode_labels: "fast,comfort" names for the heating fan select
         """
         self._device = {
             "identifiers": ["truma_heater"],
@@ -39,6 +40,11 @@ class TrumaMqtt:
         }
         self._diesel = fuel == "diesel"
         self._electric = bool(electric)
+        labels = [label.strip() for label in fan_mode_labels.split(",")]
+        if len(labels) != 2 or not all(labels) or labels[0] == labels[1]:
+            log.warning("Bad fan_mode_labels %r, using Fast,Comfort", fan_mode_labels)
+            labels = ["Fast", "Comfort"]
+        self._fan_mode_labels = labels  # index = AirHeating.Mode
         self._state_getter = state_getter
         self._command_sender = command_sender
         self._sequence_sender = sequence_sender
@@ -89,6 +95,7 @@ class TrumaMqtt:
         client.subscribe("truma/energy/diesel/set")
         client.subscribe("truma/energy/electric/set")
         client.subscribe("truma/fan/level/set")
+        client.subscribe("truma/room/fan_mode/set")
 
     def _on_message(self, client, userdata, msg):
         """Handle commands from HA."""
@@ -134,8 +141,19 @@ class TrumaMqtt:
             elif topic == "truma/energy/electric/set":
                 elec_map = {"Off": 0, "900W": 1, "1800W": 2, "0": 0, "1": 1, "2": 2}
                 self._command_sender("EnergySrc", "ElectricLevel", elec_map.get(payload, 0))
+            elif topic == "truma/room/fan_mode/set":
+                if payload in self._fan_mode_labels:
+                    self._command_sender("AirHeating", "Mode", self._fan_mode_labels.index(payload))
+                else:
+                    log.warning("Unknown heating fan mode: %s", payload)
             elif topic == "truma/fan/level/set":
-                self._command_sender("AirCirculation", "FanLevel", int(float(payload)))
+                # Only the ventilation mode uses the level. While heating, the
+                # panel takes the write and the blower ignores it.
+                rc = (self._state_getter() or {}).get("room_climate") or {}
+                if rc.get("mode") == 5:
+                    self._command_sender("AirCirculation", "FanLevel", int(float(payload)))
+                else:
+                    log.warning("Fan level ignored: it only applies in fan_only mode")
         except Exception as e:
             log.error("MQTT command error: %s", e)
 
@@ -234,14 +252,31 @@ class TrumaMqtt:
                 "icon": "mdi:lightning-bolt",
             })
 
-        # Fan level
+        # Blower setting while heating: "Fast"/"Comfort" on the panel
+        self._publish_config("select", "heating_fan", {
+            "name": "Heating Fan",
+            "unique_id": "truma_heating_fan",
+            "command_topic": "truma/room/fan_mode/set",
+            "state_topic": "truma/room/fan_mode/state",
+            "options": self._fan_mode_labels,
+            "availability_topic": "truma/status",
+            "device": self._device,
+            "icon": "mdi:fan",
+        })
+
+        # Blower level 0-10: ventilation (fan_only) only, so it is unavailable
+        # in any other mode
         self._publish_config("number", "fan_level", {
             "name": "Fan Level",
             "unique_id": "truma_fan_level",
             "command_topic": "truma/fan/level/set",
             "state_topic": "truma/fan/level/state",
             "min": 0, "max": 10, "step": 1,
-            "availability_topic": "truma/status",
+            "availability": [
+                {"topic": "truma/status"},
+                {"topic": "truma/fan/level/availability"},
+            ],
+            "availability_mode": "all",
             "device": self._device,
             "icon": "mdi:fan",
         })
@@ -329,7 +364,11 @@ class TrumaMqtt:
                 elec_map = {0: "Off", 1: "900W", 2: "1800W"}
                 pub("truma/energy/electric/state", elec_map.get(en.get("electric", 0), "Off"), retain=True)
 
-        # Fan level (from air_heating)
+        # Heating fan mode, and the ventilation level (both in air_heating)
+        if ah and status.get("connected") and ah.get("mode") in (0, 1):
+            pub("truma/room/fan_mode/state", self._fan_mode_labels[ah["mode"]])
+        venting = bool(rc) and rc.get("mode") == 5
+        pub("truma/fan/level/availability", "online" if venting else "offline", retain=True)
         if ah and ah.get("fan_level") is not None:
             pub("truma/fan/level/state", str(ah["fan_level"]), retain=True)
 

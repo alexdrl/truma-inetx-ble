@@ -30,6 +30,8 @@ DEFAULTS = {
     "device_model": "Combi (iNet X)",
     "fuel": "gas",          # "gas" or "diesel" (diesel adds the DieselLevel switch)
     "electric": False,      # Combi E models: expose the 900/1800 W element
+    # How Home Assistant shows AirHeating.Mode 0 and 1 (the panel's wording)
+    "fan_mode_labels": "Fast,Comfort",
 }
 
 # config key -> (environment variable, converter)
@@ -43,6 +45,7 @@ ENV = {
     "device_model": ("TRUMA_DEVICE_MODEL", str),
     "fuel": ("TRUMA_FUEL", lambda v: v.strip().lower()),
     "electric": ("TRUMA_ELECTRIC", lambda v: v.strip().lower() in ("1", "true", "yes", "on")),
+    "fan_mode_labels": ("TRUMA_FAN_MODE_LABELS", str),
 }
 
 
