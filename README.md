@@ -106,7 +106,7 @@ The panel keeps several clients: the phones with the Truma app keep working.
 | Water Heating Mode | select | off / 40 / 60 / 70 |
 | Room / Water / Internal Temperature | sensor | °C |
 | Fan Level | number | 0–10 |
-| Flame | binary_sensor | burner on |
+| Flame | binary_sensor | on while making heat (`System.FlameStatus` 1), also with the electric element. Off when idle (2) |
 | BLE Connected | binary_sensor | |
 | Electric Heating | select | Off / 900W / 1800W, only with `TRUMA_ELECTRIC=true` |
 | Gas | switch | Gas source on/off (`EnergySrc.GasLevel`), the same setting as the panel. Replaces the read-only `Gas Enabled` binary sensor. Not with `TRUMA_FUEL=diesel` |

@@ -337,7 +337,8 @@ class TrumaMqtt:
         sys_data = status.get("system")
         if sys_data:
             flame = sys_data.get("flame_status")
-            pub("truma/system/flame", "ON" if flame is not None and flame > 0 else "OFF", retain=True)
+            # 0 = off, 1 = heating, 2 = idle (waiting for heat demand)
+            pub("truma/system/flame", "ON" if flame == 1 else "OFF", retain=True)
             if sys_data.get("internal_temp_c") is not None:
                 pub("truma/system/internal_temp", str(sys_data["internal_temp_c"]), retain=True)
 
