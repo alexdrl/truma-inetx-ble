@@ -7,6 +7,7 @@ scripts/test_protocol.py (transport FSM).
 import asyncio
 import json
 import logging
+import time
 import uuid
 from pathlib import Path
 
@@ -71,6 +72,7 @@ class BleTransport:
         self._connected = False
         self._om = None
         self._dev_path = None
+        self.last_frame = 0.0     # time.monotonic() of the last data frame
 
     # ------------------------------------------------------------------
     # Public API
@@ -78,6 +80,10 @@ class BleTransport:
 
     async def connect(self):
         """Connect to Truma via BLE on the configured adapter."""
+        # Start clean: proxies and notification handlers of an earlier
+        # connection belong to its own bus and would answer in parallel
+        self._reset()
+
         # 1. Connect to system D-Bus
         self.bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
 
@@ -156,7 +162,36 @@ class BleTransport:
 
         # 8. Load/create identity
         self.identity = _load_or_create_identity(IDENTITY_FILE)
+
+        # 9. From here on, follow the link. Watch first and read after, so a
+        #    drop in between is not missed.
         self._connected = True
+        self._dev_props.on_properties_changed(self._make_link_handler(self.bus))
+        linked = await self._dev_props.call_get(BLUEZ + ".Device1", "Connected")
+        if not linked.value:
+            self._connected = False
+        if not self._connected:
+            raise ConnectionError("BLE link dropped while connecting")
+
+    def _make_link_handler(self, bus):
+        """Return a PropertiesChanged handler for the device of this bus."""
+        def handler(iface, changed, invalidated):
+            if bus is self.bus and "Connected" in changed and not changed["Connected"].value:
+                log.warning("BLE link dropped")
+                self._connected = False
+        return handler
+
+    def _reset(self):
+        """Forget the previous connection."""
+        self._connected = False
+        if self.bus:
+            self.bus.disconnect()
+        self.bus = None
+        self.device = None
+        self.chars = {}
+        self._char_ifaces = {}
+        self.last_frame = 0.0
+        self.assigned_addr = DEV_APP_DEFAULT
 
     async def send(self, packet: bytes) -> bool:
         """Send packet via transport protocol.
@@ -226,7 +261,7 @@ class BleTransport:
         self._connected = False
         if self.device:
             try:
-                await self.device.call_disconnect()
+                await asyncio.wait_for(self.device.call_disconnect(), timeout=10)
                 log.info("Disconnected from Truma")
             except Exception as exc:
                 log.warning("Disconnect error: %s", exc)
@@ -394,6 +429,7 @@ class BleTransport:
             return
 
         # DATA_R: incoming V3 data frame from Truma
+        self.last_frame = time.monotonic()
         # Auto-ACK with f001
         asyncio.ensure_future(self._write_char(
             CHAR_CMD, bytes([TRANSPORT_ACK, 0x01])
