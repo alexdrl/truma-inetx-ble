@@ -83,6 +83,7 @@ class TrumaService:
                 device_model=self._config["device_model"],
                 fuel=self._config["fuel"],
                 electric=self._config["electric"],
+                fan_mode_labels=self._config["fan_mode_labels"],
             )
             self.mqtt.start()
             logger.info("MQTT HA discovery started (%s:%d)",
