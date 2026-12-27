@@ -105,6 +105,9 @@ class TrumaService:
     async def _connect_and_run(self):
         """Connect to Truma and run the main data loop."""
         self.state.gas_level = None
+        # A fault may have cleared while disconnected. Until a device reports
+        # again, MQTT keeps the last published value.
+        self.state.errors_by_device = {}
 
         # 1. Connect BLE
         logger.info("Connecting to Truma...")
@@ -195,7 +198,7 @@ class TrumaService:
             pn = cbor.get('pn', '')
             v = cbor.get('v')
             if tn and pn and v is not None:
-                self.state.update(tn, pn, v)
+                self.state.update(tn, pn, v, parsed.get('src', 0))
             return
 
         # Parameter Discovery Response: ctrl=0x03, sub=0x84
@@ -215,7 +218,7 @@ class TrumaService:
                             pn = p.get('pn', '')
                             v = p.get('v')
                             if tn and pn and v is not None:
-                                self.state.update(tn, pn, v)
+                                self.state.update(tn, pn, v, parsed.get('src', 0))
             return
 
     def _handle_command(self, topic: str, param: str, value: int) -> tuple:

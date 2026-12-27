@@ -110,12 +110,26 @@ The panel keeps several clients: the phones with the Truma app keep working.
 | Fan Level | number | 0–10 (`AirCirculation.FanLevel`). **Ventilation only**: unavailable unless the climate is in `fan_only` |
 | Flame | binary_sensor | burner on |
 | BLE Connected | binary_sensor | |
+| Fault | binary_sensor | on while any device raises a fault (`ErrorReset.ErrCode`) |
+| Fault Code | sensor | `ok`, or the number the panel shows without its letters (`517` = E517H, no gas). Several are joined with commas. The `errors` attribute has severity, resettable and the device that raised each one |
 | Electric Heating | select | Off / 900W / 1800W, only with `TRUMA_ELECTRIC=true` |
 | Gas | switch | Gas source on/off (`EnergySrc.GasLevel`), the same setting as the panel. Replaces the read-only `Gas Enabled` binary sensor. Not with `TRUMA_FUEL=diesel` |
 | Diesel Heating | switch | only with `TRUMA_FUEL=diesel` |
 
 Entities that the configuration disables are removed from HA: an empty
 retained discovery config is published for them.
+
+### Faults
+
+Each device publishes the list of the faults it is raising right now, as
+`[{"sev": 2, "code": 517, "resettable": 1}]`, empty when healthy. The bridge
+merges the lists. The number is the one in Truma's manuals, such as 507/516/517
+(gas supply interrupted), 408 (Combi E in mixed mode without gas, heating on
+electricity only) or 412 (window above the flue open). 517 on a Combi 6 E and
+412 have been seen on the bus by
+[hass-truma-inetx](https://github.com/rpodgorny/hass-truma-inetx); the others
+come from the manuals. There is no reset button: a Combi 6 E describes
+`ErrorReset.Req` as read-only, so acknowledge the fault on the panel.
 
 ## REST API
 

@@ -81,7 +81,6 @@ _TOPIC_PARAM_MAP = {
     ("EnergySrc", "ElectricLevel"): "electric_level",
     ("System", "FlameStatus"): "flame_status",
     ("Eol", "Vcc12"): "voltage_vcc12",
-    ("ErrorReset", "ErrCode"): "error_codes",
     ("Panel", "UserInactiveSince"): "panel_inactive_since",
     ("Temperature", "Internal"): "internal_temp",
 }
@@ -119,7 +118,9 @@ class TrumaState:
     # System
     flame_status: Optional[int] = None
     voltage_vcc12: Optional[int] = None  # millivolts
-    error_codes: Optional[list] = None
+    # ErrorReset.ErrCode per bus address. Every appliance publishes its own
+    # list, so an empty one from the panel must not hide the heater's fault.
+    errors_by_device: dict = field(default_factory=dict)
 
     # Panel
     panel_inactive_since: Optional[int] = None
@@ -135,10 +136,15 @@ class TrumaState:
     # Raw storage for debugging
     raw_params: dict = field(default_factory=dict)
 
-    def update(self, topic: str, param: str, value: Any) -> None:
-        """Update state from a decoded BLE notification."""
+    def update(self, topic: str, param: str, value: Any, src: int = 0) -> None:
+        """Update state from a decoded BLE notification sent by device `src`."""
         self.last_update = time.time()
         self.raw_params[f"{topic}.{param}"] = value
+
+        if (topic, param) == ("ErrorReset", "ErrCode"):
+            # Replace the dict: other threads iterate over it
+            self.errors_by_device = {**self.errors_by_device, src: self._parse_errors(value)}
+            return
 
         # Convert value to int if possible
         v = int(value) if isinstance(value, (int, float)) else value
@@ -146,6 +152,38 @@ class TrumaState:
         field_name = _TOPIC_PARAM_MAP.get((topic, param))
         if field_name and isinstance(v, int):
             setattr(self, field_name, v)
+
+    @staticmethod
+    def _parse_errors(value: Any) -> list:
+        """Normalise ErrorReset.ErrCode.
+
+        On the wire it is the list of the faults raised right now, empty when
+        healthy: [{"sev": 2, "code": 517, "resettable": 1}].
+        """
+        errors = []
+        for entry in value if isinstance(value, list) else [value]:
+            if not isinstance(entry, dict):
+                entry = {"code": entry}
+            code = entry.get("code")
+            if isinstance(code, int) and code:
+                errors.append({
+                    "code": code,
+                    "severity": entry.get("sev"),
+                    "resettable": bool(entry.get("resettable")),
+                })
+        return errors
+
+    def get_errors(self) -> Optional[list]:
+        """Faults raised by any device, or None if none has reported yet."""
+        by_device = self.errors_by_device
+        if not by_device:
+            return None
+        errors = {}
+        for src, device_errors in sorted(by_device.items()):
+            for error in device_errors:
+                # The panel may repeat the heater's fault: list each code once
+                errors.setdefault(error["code"], {**error, "device": f"0x{src:04X}"})
+        return [errors[code] for code in sorted(errors)]
 
     @staticmethod
     def wire_to_celsius(wire_value: Optional[int]) -> Optional[float]:
@@ -253,7 +291,7 @@ class TrumaState:
                 "flame_status": self.flame_status,
                 "voltage_v": (self.voltage_vcc12 / 1000.0) if self.voltage_vcc12 is not None else None,
                 "internal_temp_c": self.wire_to_celsius(self.internal_temp),
-                "error_codes": self.error_codes,
+                "errors": self.get_errors(),
             },
         }
 
